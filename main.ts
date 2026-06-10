@@ -2645,6 +2645,31 @@ class DnDBeyondSettingTab extends PluginSettingTab {
 		const { containerEl } = this;
 		containerEl.empty();
 
+		// ── D&D Beyond account ──────────────────────────────────────────────────
+		new Setting(containerEl)
+			.setName("D&D Beyond account")
+			.setDesc(
+				this.plugin.settings.cobaltSession
+					? "✅ Logged in — private characters can be imported."
+					: "Not logged in — only public characters can be imported."
+			)
+			.addButton((btn) => {
+				if (this.plugin.settings.cobaltSession) {
+					btn.setButtonText("Log out").onClick(async () => {
+						this.plugin.settings.cobaltSession = "";
+						await this.plugin.saveSettings();
+						this.display();
+					});
+				} else {
+					btn
+						.setButtonText("Log in to D&D Beyond")
+						.setCta()
+						.onClick(() => {
+							this.plugin.openLoginWindow();
+						});
+				}
+			});
+
 		new Setting(containerEl)
 			.setName("Output folder")
 			.setDesc("Vault folder where character notes are saved (leave blank for vault root).")
