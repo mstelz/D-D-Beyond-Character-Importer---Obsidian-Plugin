@@ -18,6 +18,7 @@ interface DnDBeyondImporterSettings {
 	// 5etools integration (disabled by default)
 	fiveEtoolsEnabled: boolean;
 	fiveEtoolsBaseUrl: string;
+	cobaltSession: string;
 }
 
 interface HPState {
@@ -195,6 +196,7 @@ const DEFAULT_SETTINGS: DnDBeyondImporterSettings = {
 	includeBackstory: true,
 	fiveEtoolsEnabled: false,
 	fiveEtoolsBaseUrl: "https://5e.tools",
+	cobaltSession: "",
 };
 
 // ─── Data helpers ─────────────────────────────────────────────────────────────
