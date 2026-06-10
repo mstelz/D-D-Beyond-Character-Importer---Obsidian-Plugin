@@ -2692,7 +2692,7 @@ class DnDBeyondSettingTab extends PluginSettingTab {
 			.setDesc(
 				this.plugin.settings.cobaltSession
 					? "✅ Logged in — private characters can be imported."
-					: "Not logged in — only public characters can be imported."
+					: "Not logged in — only public characters can be imported. Use the button below for email/password login, or the manual import for Google/Twitch accounts."
 			)
 			.addButton((btn) => {
 				if (this.plugin.settings.cobaltSession) {
@@ -2703,7 +2703,7 @@ class DnDBeyondSettingTab extends PluginSettingTab {
 					});
 				} else {
 					btn
-						.setButtonText("Log in to D&D Beyond")
+						.setButtonText("Log in (email/password)")
 						.setCta()
 						.onClick(() => {
 							this.plugin.openLoginWindow();
