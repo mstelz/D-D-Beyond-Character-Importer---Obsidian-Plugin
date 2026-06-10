@@ -2711,6 +2711,29 @@ class DnDBeyondSettingTab extends PluginSettingTab {
 				}
 			});
 
+		if (!this.plugin.settings.cobaltSession) {
+			new Setting(containerEl)
+				.setName("Using Google or Twitch login?")
+				.setDesc(
+					"Google and Twitch SSO don't work in Electron's popup model. " +
+					"Instead: log in to D&D Beyond in your regular browser, " +
+					"then open DevTools (F12) → Application → Cookies → www.dndbeyond.com, " +
+					"copy the value of the cobalt-session cookie, and paste it below."
+				)
+				.addText((text) => {
+					text.setPlaceholder("Paste cobalt-session value…").onChange(
+						async (value) => {
+							const v = value.trim();
+							if (v) {
+								this.plugin.settings.cobaltSession = v;
+								await this.plugin.saveSettings();
+								this.display();
+							}
+						}
+					);
+				});
+		}
+
 		new Setting(containerEl)
 			.setName("Output folder")
 			.setDesc("Vault folder where character notes are saved (leave blank for vault root).")
