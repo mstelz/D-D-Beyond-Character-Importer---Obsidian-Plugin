@@ -1067,8 +1067,11 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 				close(): void;
 				on(event: "closed", cb: () => void): void;
 				webContents: {
+					// @ts-ignore
+					on(event: string, cb: (...args: unknown[]) => void): void;
 					session: {
 						cookies: {
+							get(filter: { name: string }): Promise<Array<{ value: string }>>;
 							on(
 								event: "changed",
 								cb: (
@@ -1115,6 +1118,19 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 
 		const cookies = win.webContents.session.cookies;
 
+		const captureSession = async () => {
+			const found = await cookies.get({ name: "cobalt-session" });
+			if (found.length > 0 && !this.settings.cobaltSession) {
+				cookies.removeListener("changed", onCookieChanged);
+				this.settings.cobaltSession = found[0].value;
+				await this.saveSettings();
+				new Notice("✅ Logged in to D&D Beyond");
+				this.settingTab?.display();
+				win.close();
+			}
+		};
+
+		// Path 1: direct cookie set (email/password login)
 		const onCookieChanged = async (
 			_e: unknown,
 			cookie: { name: string; value: string },
@@ -1122,14 +1138,16 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 			removed: boolean
 		) => {
 			if (cookie.name === "cobalt-session" && !removed) {
-				cookies.removeListener("changed", onCookieChanged);
-				this.settings.cobaltSession = cookie.value;
-				await this.saveSettings();
-				new Notice("✅ Logged in to D&D Beyond");
-				this.settingTab?.display();
-				win.close();
+				await captureSession();
 			}
 		};
+
+		// Path 2: Google/Twitch SSO redirects the main window away from /login
+		win.webContents.on("did-navigate", async (_e: unknown, url: unknown) => {
+			if (typeof url === "string" && !url.includes("/login") && url.includes("dndbeyond.com")) {
+				await captureSession();
+			}
+		});
 
 		cookies.on("changed", onCookieChanged);
 		win.on("closed", () => cookies.removeListener("changed", onCookieChanged));
