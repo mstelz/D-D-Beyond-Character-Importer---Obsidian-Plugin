@@ -1058,6 +1058,55 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 		await this.saveData(this.settings);
 	}
 
+	async openLoginWindow(): Promise<void> {
+		// @ts-ignore — @electron/remote is initialized by Obsidian's main process
+		const { BrowserWindow } = require("@electron/remote") as {
+			BrowserWindow: new (opts: Record<string, unknown>) => {
+				loadURL(url: string): void;
+				close(): void;
+				webContents: {
+					session: {
+						cookies: {
+							on(
+								event: "changed",
+								cb: (
+									e: unknown,
+									cookie: { name: string; value: string },
+									cause: unknown,
+									removed: boolean
+								) => void
+							): void;
+						};
+					};
+				};
+			};
+		};
+
+		const win = new BrowserWindow({
+			width: 900,
+			height: 700,
+			title: "Log in to D&D Beyond",
+			webPreferences: {
+				nodeIntegration: false,
+				contextIsolation: true,
+			},
+		});
+
+		win.loadURL("https://www.dndbeyond.com/login");
+
+		win.webContents.session.cookies.on(
+			"changed",
+			async (_e, cookie, _cause, removed) => {
+				if (cookie.name === "cobalt-session" && !removed) {
+					this.settings.cobaltSession = cookie.value;
+					await this.saveSettings();
+					new Notice("✅ Logged in to D&D Beyond");
+					win.close();
+				}
+			}
+		);
+	}
+
 	async importCharacter(url: string): Promise<void> {
 		const charId = extractCharacterId(url);
 		if (!charId) {
