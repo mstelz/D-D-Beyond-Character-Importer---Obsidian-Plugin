@@ -1059,15 +1059,24 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 	}
 
 	async openLoginWindow(): Promise<void> {
-		// @ts-ignore — @electron/remote is initialized by Obsidian's main process
-		const { BrowserWindow } = require("@electron/remote") as {
-			BrowserWindow: new (opts: Record<string, unknown>) => {
+		let BrowserWindow: {
+			new (opts: Record<string, unknown>): {
 				loadURL(url: string): void;
 				close(): void;
+				on(event: "closed", cb: () => void): void;
 				webContents: {
 					session: {
 						cookies: {
 							on(
+								event: "changed",
+								cb: (
+									e: unknown,
+									cookie: { name: string; value: string },
+									cause: unknown,
+									removed: boolean
+								) => void
+							): void;
+							removeListener(
 								event: "changed",
 								cb: (
 									e: unknown,
@@ -1082,6 +1091,14 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 			};
 		};
 
+		try {
+			// @ts-ignore — @electron/remote is initialized by Obsidian's main process
+			({ BrowserWindow } = require("@electron/remote"));
+		} catch {
+			new Notice("❌ D&D Beyond login requires Obsidian desktop.");
+			return;
+		}
+
 		const win = new BrowserWindow({
 			width: 900,
 			height: 700,
@@ -1094,17 +1111,25 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 
 		win.loadURL("https://www.dndbeyond.com/login");
 
-		win.webContents.session.cookies.on(
-			"changed",
-			async (_e, cookie, _cause, removed) => {
-				if (cookie.name === "cobalt-session" && !removed) {
-					this.settings.cobaltSession = cookie.value;
-					await this.saveSettings();
-					new Notice("✅ Logged in to D&D Beyond");
-					win.close();
-				}
+		const cookies = win.webContents.session.cookies;
+
+		const onCookieChanged = async (
+			_e: unknown,
+			cookie: { name: string; value: string },
+			_cause: unknown,
+			removed: boolean
+		) => {
+			if (cookie.name === "cobalt-session" && !removed) {
+				cookies.removeListener("changed", onCookieChanged);
+				this.settings.cobaltSession = cookie.value;
+				await this.saveSettings();
+				new Notice("✅ Logged in to D&D Beyond");
+				win.close();
 			}
-		);
+		};
+
+		cookies.on("changed", onCookieChanged);
+		win.on("closed", () => cookies.removeListener("changed", onCookieChanged));
 	}
 
 	async importCharacter(url: string): Promise<void> {
