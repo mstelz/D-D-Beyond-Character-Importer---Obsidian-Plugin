@@ -1146,8 +1146,18 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 			const apiUrl = `https://character-service.dndbeyond.com/character/v5/character/${charId}`;
 			const resp = await requestUrl({
 				url: apiUrl,
-				headers: { Accept: "application/json" },
+				headers: {
+					Accept: "application/json",
+					...(this.settings.cobaltSession
+						? { Cookie: `cobalt-session=${this.settings.cobaltSession}` }
+						: {}),
+				},
 			});
+			if (resp.status === 401 || resp.status === 403) {
+				this.settings.cobaltSession = "";
+				await this.saveSettings();
+				throw new Error("Session expired — please log in again in Settings");
+			}
 			if (resp.status < 200 || resp.status >= 300)
 				throw new Error(`HTTP ${resp.status}`);
 			data = resp.json as DdbApiResponse;
