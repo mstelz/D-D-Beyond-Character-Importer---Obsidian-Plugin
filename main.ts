@@ -1067,7 +1067,6 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 				close(): void;
 				on(event: "closed", cb: () => void): void;
 				webContents: {
-					// @ts-ignore
 					on(event: string, cb: (...args: unknown[]) => void): void;
 					session: {
 						cookies: {
@@ -1119,20 +1118,26 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 		win.loadURL("https://www.dndbeyond.com/login");
 
 		const cookies = win.webContents.session.cookies;
+		let captured = false;
 
 		const captureSession = async () => {
+			if (captured) return;
 			const found = await cookies.get({ name: "cobalt-session" });
-			if (found.length > 0 && !this.settings.cobaltSession) {
+			if (found.length > 0) {
+				captured = true;
 				cookies.removeListener("changed", onCookieChanged);
 				this.settings.cobaltSession = found[0].value;
 				await this.saveSettings();
 				new Notice("✅ Logged in to D&D Beyond");
 				this.settingTab?.display();
+				promptNotice.hide();
 				win.close();
+			} else {
+				new Notice("⚠️ No session found yet — finish logging in first.");
 			}
 		};
 
-		// Path 1: direct cookie set (email/password login)
+		// Auto-capture path: email/password sets the cookie directly
 		const onCookieChanged = async (
 			_e: unknown,
 			cookie: { name: string; value: string },
@@ -1144,15 +1149,27 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 			}
 		};
 
-		// Path 2: Google/Twitch SSO redirects the main window away from /login
+		// Auto-capture path: some SSO flows redirect the main window back to D&D Beyond
 		win.webContents.on("did-navigate", async (_e: unknown, url: unknown) => {
-			if (typeof url === "string" && !url.includes("/login") && url.includes("dndbeyond.com")) {
+			if (typeof url === "string" && url.includes("dndbeyond.com") && !url.includes("/login")) {
 				await captureSession();
 			}
 		});
 
 		cookies.on("changed", onCookieChanged);
-		win.on("closed", () => cookies.removeListener("changed", onCookieChanged));
+		win.on("closed", () => {
+			cookies.removeListener("changed", onCookieChanged);
+			promptNotice.hide();
+		});
+
+		// Manual fallback for Google/Twitch SSO (cross-renderer window.opener
+		// communication is unreliable in Electron — user signals completion manually)
+		const fragment = document.createDocumentFragment();
+		fragment.createEl("span", { text: "Log in to D&D Beyond, then click → " });
+		const doneBtn = fragment.createEl("button", { text: "Done" });
+		doneBtn.style.cssText = "margin-left:6px;cursor:pointer;";
+		doneBtn.onclick = () => captureSession();
+		const promptNotice = new Notice(fragment, 0);
 	}
 
 	async importCharacter(url: string): Promise<void> {
