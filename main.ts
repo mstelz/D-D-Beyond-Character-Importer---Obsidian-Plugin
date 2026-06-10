@@ -1060,6 +1060,28 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 		await this.saveData(this.settings);
 	}
 
+	// Exchange the cobalt-session cookie for a short-lived JWT token required by
+	// D&D Beyond's character service API. Returns null and clears the session on auth failure.
+	private async getCobaltToken(): Promise<string | null> {
+		const resp = await requestUrl({
+			url: "https://auth-service.dndbeyond.com/v1/cobalt-token",
+			method: "GET",
+			throw: false,
+			headers: {
+				Accept: "application/json",
+				Cookie: `cobalt-session=${this.settings.cobaltSession}`,
+			},
+		});
+		if (resp.status === 200) {
+			return (resp.json as { token?: string })?.token ?? null;
+		}
+		if (resp.status === 401 || resp.status === 403) {
+			this.settings.cobaltSession = "";
+			await this.saveSettings();
+		}
+		return null;
+	}
+
 	async openLoginWindow(): Promise<void> {
 		let BrowserWindow: {
 			new (opts: Record<string, unknown>): {
@@ -1184,15 +1206,23 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 		let data: DdbApiResponse;
 		try {
 			const apiUrl = `https://character-service.dndbeyond.com/character/v5/character/${charId}`;
+
+			// Build auth headers: exchange session cookie for a short-lived Bearer token
+			const authHeaders: Record<string, string> = {};
+			if (this.settings.cobaltSession) {
+				const token = await this.getCobaltToken();
+				if (token) {
+					authHeaders["Authorization"] = `Bearer ${token}`;
+				} else if (!this.settings.cobaltSession) {
+					// getCobaltToken cleared the session — it was invalid
+					throw new Error("Session expired — please log in again in Settings");
+				}
+			}
+
 			const resp = await requestUrl({
 				url: apiUrl,
 				throw: false,
-				headers: {
-					Accept: "application/json",
-					...(this.settings.cobaltSession
-						? { Cookie: `cobalt-session=${this.settings.cobaltSession}` }
-						: {}),
-				},
+				headers: { Accept: "application/json", ...authHeaders },
 			});
 			if (resp.status === 401 || resp.status === 403) {
 				this.settings.cobaltSession = "";
