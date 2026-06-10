@@ -848,6 +848,7 @@ function extractActions(char: DdbCharacter, stats: Record<string, number>, pb: n
 
 export default class DnDBeyondImporterPlugin extends Plugin {
 	settings!: DnDBeyondImporterSettings;
+	settingTab?: DnDBeyondSettingTab;
 	rollHistory: DiceRoll[] = [];
 	/** HP tracking state persisted across sessions. Maps character ID or note path to HP. */
 	hpTracking: Map<string, {maxHp: number; currentHp: number; tempHp: number}> = new Map();
@@ -883,7 +884,8 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 			},
 		});
 
-		this.addSettingTab(new DnDBeyondSettingTab(this.app, this));
+		this.settingTab = new DnDBeyondSettingTab(this.app, this);
+		this.addSettingTab(this.settingTab);
 
 		// ── HP Tracker Code Block Processor ───────────────────────────────────
 		// Handles ```dnd-hp-tracker blocks emitted by buildHPTrackerWidget()
@@ -1124,6 +1126,7 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 				this.settings.cobaltSession = cookie.value;
 				await this.saveSettings();
 				new Notice("✅ Logged in to D&D Beyond");
+				this.settingTab?.display();
 				win.close();
 			}
 		};
@@ -1146,6 +1149,7 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 			const apiUrl = `https://character-service.dndbeyond.com/character/v5/character/${charId}`;
 			const resp = await requestUrl({
 				url: apiUrl,
+				throw: false,
 				headers: {
 					Accept: "application/json",
 					...(this.settings.cobaltSession
