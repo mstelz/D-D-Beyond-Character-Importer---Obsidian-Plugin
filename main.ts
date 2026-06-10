@@ -1114,6 +1114,8 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 			},
 		});
 
+		win.webContents.setWindowOpenHandler(() => ({ action: "allow" }));
+
 		win.loadURL("https://www.dndbeyond.com/login");
 
 		const cookies = win.webContents.session.cookies;
