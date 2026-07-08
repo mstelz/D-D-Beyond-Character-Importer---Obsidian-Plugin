@@ -83,6 +83,8 @@ interface DdbDefinition {
 	armorClass?: number;
 	armorTypeId?: number;
 	weight?: number;
+	rarity?: string;
+	magic?: boolean;
 }
 
 interface DdbSpell {
@@ -100,6 +102,14 @@ interface DdbInventoryItem {
 	quantity?: number;
 }
 
+interface DdbCustomItem {
+	name?: string;
+	description?: string;
+	weight?: number;
+	quantity?: number;
+	equipped?: boolean;
+}
+
 interface DdbRacialTrait {
 	definition?: DdbDefinition;
 }
@@ -111,13 +121,47 @@ interface DdbFeat {
 interface DdbRace {
 	fullName?: string;
 	baseName?: string;
-	weightSpeeds?: { normal?: { walk?: number } };
+	weightSpeeds?: { normal?: { walk?: number; fly?: number; swim?: number; climb?: number; burrow?: number } };
 	racialTraits?: DdbRacialTrait[];
+}
+
+interface DdbActionLimitedUse {
+	maxUses: number;
+	numberUsed: number;
+	resetType: number;
+	useProficiencyBonus: boolean;
+}
+
+interface DdbAction {
+	name?: string;
+	limitedUse?: DdbActionLimitedUse;
+	activation?: { activationType?: number };
+	snippet?: string;
+	description?: string;
+	dice?: { diceString?: string };
+	range?: { range?: number };
+}
+
+interface DdbActionsMap {
+	race?: DdbAction[];
+	class?: DdbAction[];
+	background?: DdbAction[];
+	feat?: DdbAction[];
+	item?: DdbAction[];
+}
+
+interface DdbClassFeature {
+	definition?: {
+		name?: string;
+		description?: string;
+	};
 }
 
 interface DdbClass {
 	level?: number;
 	definition?: { name?: string };
+	subclassDefinition?: { classFeatures?: DdbClassFeature[] };
+	classFeatures?: DdbClassFeature[];
 	stats?: DdbStat[];
 	overrideStats?: DdbStat[];
 	bonusStats?: DdbStat[];
@@ -125,7 +169,11 @@ interface DdbClass {
 }
 
 interface DdbBackground {
-	definition?: { name?: string };
+	definition?: { 
+		name?: string;
+		featureName?: string;
+		featureDescription?: string;
+	};
 }
 
 interface DdbTraits {
@@ -147,7 +195,7 @@ interface DdbNotes {
 interface DdbSpellSlot {
 	level?: number;
 	used?: number;
-	max?: number;
+	available?: number; // bonus slots from items/features; class progression max is computed separately
 }
 
 interface DdbCurrencies {
@@ -177,6 +225,7 @@ interface DdbCharacter {
 	modifiers?: DdbModifiers;
 	background?: DdbBackground;
 	inventory?: DdbInventoryItem[];
+	customItems?: DdbCustomItem[];
 	feats?: DdbFeat[];
 	traits?: DdbTraits;
 	currencies?: DdbCurrencies;
@@ -184,6 +233,7 @@ interface DdbCharacter {
 	spells?: Record<string, DdbSpell[]>;
 	spellSlots?: DdbSpellSlot[] | Record<string, DdbSpellSlot>;
 	notes?: DdbNotes;
+	actions?: DdbActionsMap;
 }
 
 interface DdbApiResponse {
@@ -354,6 +404,7 @@ function activationTypeName(id: number): string {
 
 function stripHtml(html: string): string {
 	return html
+		.replace(/<table[\s\S]*?<\/table>/gi, "")
 		.replace(/<br\s*\/?>/gi, "\n")
 		.replace(/<\/p>/gi, "\n\n")
 		.replace(/<\/li>/gi, "\n")
@@ -372,6 +423,47 @@ function extractCharacterId(url: string): string | null {
 	if (match) return match[1];
 	if (/^\d+$/.test(url.trim())) return url.trim();
 	return null;
+}
+
+// ─── Spell slot progression tables ───────────────────────────────────────────
+
+// Each row = class level (1–20), each column = slot level (L1–L9)
+const FULL_CASTER_SLOTS: number[][] = [
+	[2,0,0,0,0,0,0,0,0], [3,0,0,0,0,0,0,0,0], [4,2,0,0,0,0,0,0,0], [4,3,0,0,0,0,0,0,0],
+	[4,3,2,0,0,0,0,0,0], [4,3,3,0,0,0,0,0,0], [4,3,3,1,0,0,0,0,0], [4,3,3,2,0,0,0,0,0],
+	[4,3,3,3,1,0,0,0,0], [4,3,3,3,2,0,0,0,0], [4,3,3,3,2,1,0,0,0], [4,3,3,3,2,1,0,0,0],
+	[4,3,3,3,2,1,1,0,0], [4,3,3,3,2,1,1,0,0], [4,3,3,3,2,1,1,1,0], [4,3,3,3,2,1,1,1,0],
+	[4,3,3,3,2,1,1,1,1], [4,3,3,3,3,1,1,1,1], [4,3,3,3,3,2,1,1,1], [4,3,3,3,3,2,2,1,1],
+];
+
+const HALF_CASTER_SLOTS: number[][] = [
+	[0,0,0,0,0], [2,0,0,0,0], [3,0,0,0,0], [3,0,0,0,0],
+	[4,2,0,0,0], [4,2,0,0,0], [4,3,0,0,0], [4,3,0,0,0],
+	[4,3,2,0,0], [4,3,2,0,0], [4,3,3,0,0], [4,3,3,0,0],
+	[4,3,3,1,0], [4,3,3,1,0], [4,3,3,2,0], [4,3,3,2,0],
+	[4,3,3,3,1], [4,3,3,3,1], [4,3,3,3,2], [4,3,3,3,2],
+];
+
+const FULL_CASTER_CLASSES = new Set(["Bard", "Cleric", "Druid", "Sorcerer", "Wizard", "Artificer"]);
+const HALF_CASTER_CLASSES = new Set(["Paladin", "Ranger"]);
+
+function calcSpellSlotMaxes(classes: DdbClass[]): number[] {
+	if (classes.length === 1) {
+		const name = classes[0].definition?.name ?? "";
+		const lvl = Math.max(0, Math.min(20, classes[0].level ?? 0));
+		if (HALF_CASTER_CLASSES.has(name)) return [...(HALF_CASTER_SLOTS[lvl - 1] ?? []), 0, 0, 0, 0, 0].slice(0, 9);
+		if (FULL_CASTER_CLASSES.has(name)) return FULL_CASTER_SLOTS[lvl - 1] ?? [];
+	}
+	// Multiclass: sum caster level contributions
+	let combined = 0;
+	for (const cls of classes) {
+		const name = cls.definition?.name ?? "";
+		const lvl = cls.level ?? 0;
+		if (FULL_CASTER_CLASSES.has(name)) combined += lvl;
+		else if (HALF_CASTER_CLASSES.has(name)) combined += Math.floor(lvl / 2);
+	}
+	combined = Math.max(0, Math.min(20, combined));
+	return combined > 0 ? (FULL_CASTER_SLOTS[combined - 1] ?? []) : [];
 }
 
 // ─── Markdown builder ─────────────────────────────────────────────────────────
@@ -445,10 +537,13 @@ background: "${background}"
 alignment: "${alignment}"
 xp: ${char.currentXp ?? 0}
 hp_max: ${hp.max}
+hp: ${hp.max}
+modifier: ${Math.floor((rawStats.dex - 10) / 2)}
 hp_current: ${hp.current}
 hp_temp: ${hp.temp}
 ac: ${ac}
 speed: ${char.race?.weightSpeeds?.normal?.walk ?? 30}
+fly_speed: ${char.race?.weightSpeeds?.normal?.fly ?? 0}
 proficiency_bonus: ${pb}
 str: ${rawStats.str}
 dex: ${rawStats.dex}
@@ -475,16 +570,36 @@ dndbeyond_id: ${char.id}
 	md += buildHPTrackerWidget(char.id, hp.max, hp.current, hp.temp);
 
 	// ── Core Stats ──────────────────────────────────────────────────────────
+	const ws = char.race?.weightSpeeds?.normal;
+	const speedParts: string[] = [];
+	if (ws?.fly) speedParts.push(`Fly ${ws.fly} ft`);
+	if (ws?.swim) speedParts.push(`Swim ${ws.swim} ft`);
+	if (ws?.climb) speedParts.push(`Climb ${ws.climb} ft`);
+	if (ws?.burrow) speedParts.push(`Burrow ${ws.burrow} ft`);
+	const walkSpeed = ws?.walk ?? 30;
+	const speedStr = speedParts.length > 0
+		? `Walk ${walkSpeed} ft / ${speedParts.join(" / ")}`
+		: `${walkSpeed} ft`;
+
+	const perceptionProf = allModifiers.some(
+		(m) => m.type === "proficiency" && m.subType === "perception"
+	);
+	const passivePerc = 10 + Math.floor((rawStats.wis - 10) / 2) + (perceptionProf ? pb : 0);
+
 	md += `## Core Stats\n\n`;
-	md += `| HP | AC | Speed | Initiative | Proficiency Bonus |\n`;
-	md += `|:---:|:---:|:---:|:---:|:---:|\n`;
-	md += `| ${hp.current} / ${hp.max}${hp.temp > 0 ? ` (+${hp.temp} temp)` : ""} | ${ac} | ${char.race?.weightSpeeds?.normal?.walk ?? 30} ft | ${modStr(rawStats.dex)} | +${pb} |\n\n`;
+	md += `| HP | AC | Speed | Initiative | Prof. Bonus | Passive Perc. |\n`;
+	md += `|:---:|:---:|:---:|:---:|:---:|:---:|\n`;
+	md += `| ${hp.current} / ${hp.max}${hp.temp > 0 ? ` (+${hp.temp} temp)` : ""} | ${ac} | ${speedStr} | ${modStr(rawStats.dex)} | +${pb} | ${passivePerc} |\n\n`;
 
 	// ── Ability Scores ──────────────────────────────────────────────────────
 	md += `## Ability Scores\n\n`;
 	md += `| STR | DEX | CON | INT | WIS | CHA |\n`;
 	md += `|:---:|:---:|:---:|:---:|:---:|:---:|\n`;
 	md += `| ${rawStats.str} (${modStr(rawStats.str)}) | ${rawStats.dex} (${modStr(rawStats.dex)}) | ${rawStats.con} (${modStr(rawStats.con)}) | ${rawStats.int} (${modStr(rawStats.int)}) | ${rawStats.wis} (${modStr(rawStats.wis)}) | ${rawStats.cha} (${modStr(rawStats.cha)}) |\n\n`;
+
+	// ── Resources ───────────────────────────────────────────────────────────
+	const resourcesSection = buildResources(char, pb);
+	if (resourcesSection) md += resourcesSection;
 
 	// ── Saving Throws ───────────────────────────────────────────────────────
 	md += buildSavingThrows(char, rawStats, pb);
@@ -506,7 +621,7 @@ dndbeyond_id: ${char.id}
 
 	// ── Equipment ───────────────────────────────────────────────────────────
 	if (settings.includeEquipment && (char.inventory?.length ?? 0) > 0) {
-		md += buildEquipment(char.inventory ?? []);
+		md += buildEquipment(char.inventory ?? [], char.customItems);
 	}
 
 	// ── Actions & Attacks ───────────────────────────────────────────────────
@@ -651,7 +766,6 @@ function buildProficiencies(char: DdbCharacter): string {
 			),
 		] as string[];
 
-	const languages = collect((m) => m.type === "language");
 	const armors = collect(
 		(m) => m.type === "proficiency" && (m.subType ?? "").includes("armor")
 	);
@@ -662,19 +776,26 @@ function buildProficiencies(char: DdbCharacter): string {
 		(m) => m.type === "proficiency" && (m.subType ?? "").includes("tool")
 	);
 
-	let md = `## Proficiencies & Languages\n\n`;
-	if (languages.length) md += `**Languages:** ${languages.join(", ")}\n\n`;
+	const languages = collect((m) => m.type === "language");
+
+	let md = `## Proficiencies\n\n`;
 	if (armors.length) md += `**Armor:** ${armors.join(", ")}\n\n`;
 	if (weapons.length) md += `**Weapons:** ${weapons.join(", ")}\n\n`;
 	if (tools.length) md += `**Tools:** ${tools.join(", ")}\n\n`;
+	if (languages.length) md += `**Languages:** ${languages.join(", ")}\n\n`;
 
 	return md;
 }
 
-function buildEquipment(inventory: DdbInventoryItem[]): string {
+function rarityLabel(rarity: string | undefined): string {
+	if (!rarity || rarity.toLowerCase() === "none" || rarity.toLowerCase() === "common") return "—";
+	return rarity;
+}
+
+function buildEquipment(inventory: DdbInventoryItem[], customItems?: DdbCustomItem[]): string {
 	let md = `## Equipment\n\n`;
-	md += `| Item | Qty | Equipped | Weight |\n`;
-	md += `|:---|:---:|:---:|:---:|\n`;
+	md += `| Item | Qty | Equipped | Rarity | Weight |\n`;
+	md += `|:---|:---:|:---:|:---:|:---:|\n`;
 
 	for (const item of inventory) {
 		const def = item.definition;
@@ -682,9 +803,17 @@ function buildEquipment(inventory: DdbInventoryItem[]): string {
 		const name = def.name ?? "Unknown Item";
 		const qty = item.quantity ?? 1;
 		const equipped = item.equipped ? "✓" : "—";
-		const weight =
-			def.weight != null ? `${(def.weight * qty).toFixed(1)} lbs` : "—";
-		md += `| ${name} | ${qty} | ${equipped} | ${weight} |\n`;
+		const rarity = rarityLabel(def.rarity);
+		const weight = def.weight != null ? `${(def.weight * qty).toFixed(1)} lbs` : "—";
+		md += `| ${name} | ${qty} | ${equipped} | ${rarity} | ${weight} |\n`;
+	}
+
+	for (const item of customItems ?? []) {
+		const name = item.name ?? "Unknown Item";
+		const qty = item.quantity ?? 1;
+		const equipped = item.equipped ? "✓" : "—";
+		const weight = item.weight != null ? `${(item.weight * qty).toFixed(1)} lbs` : "—";
+		md += `| ${name} | ${qty} | ${equipped} | — | ${weight} |\n`;
 	}
 
 	md += "\n";
@@ -722,6 +851,37 @@ function buildFeatures(char: DdbCharacter): string {
 			if (def.description) md += `${stripHtml(def.description)}\n`;
 			md += "\n";
 		}
+	}
+
+	const classes: DdbClass[] = char.classes ?? [];
+	if (classes.length) {
+		md += `### Class Features\n\n`;
+		for (const cls of classes) {
+			const classFeatures = cls.classFeatures ?? [];
+			for (const feat of classFeatures) {
+				const def = feat.definition;
+				if (!def) continue;
+				md += `**${def.name ?? ""}**\n`;
+				if (def.description) md += `${stripHtml(def.description)}\n`;
+				md += "\n";
+			}
+
+			const subClassFeatures = cls.subclassDefinition?.classFeatures ?? [];
+			for (const feat of subClassFeatures) {
+				const def = feat.definition;
+				if (!def) continue;
+				md += `**${def.name ?? ""}**\n`;
+				if (def.description) md += `${stripHtml(def.description)}\n`;
+				md += "\n";
+			}
+		}
+	}
+
+	const bgDef = char.background?.definition;
+	if (bgDef?.featureName && bgDef?.featureDescription) {
+		md += `### Background Feature\n\n`;
+		md += `**${bgDef.featureName}**\n`;
+		md += `${stripHtml(bgDef.featureDescription)}\n\n`;
 	}
 
 	const feats: DdbFeat[] = char.feats ?? [];
@@ -808,18 +968,64 @@ function buildSpells(char: DdbCharacter): string {
 		const slots: DdbSpellSlot[] = Array.isArray(spellSlots)
 			? spellSlots
 			: Object.values(spellSlots);
-		const usefulSlots = slots.filter((s) => s.max);
+		const slotMaxes = calcSpellSlotMaxes(char.classes ?? []);
+		const usefulSlots = slots.filter((s) => {
+			const idx = (s.level ?? 1) - 1;
+			return ((slotMaxes[idx] ?? 0) + (s.available ?? 0)) > 0;
+		});
 		if (usefulSlots.length) {
 			md += `### Spell Slots\n\n`;
-			md += `| Level | Used | Max |\n`;
+			md += `| Level | Remaining | Max |\n`;
 			md += `|:---:|:---:|:---:|\n`;
 			for (const slot of usefulSlots) {
-				md += `| ${slot.level ?? "?"} | ${slot.used ?? 0} | ${slot.max ?? 0} |\n`;
+				const idx = (slot.level ?? 1) - 1;
+				const max = (slotMaxes[idx] ?? 0) + (slot.available ?? 0);
+				const used = slot.used ?? 0;
+				const rem = max - used;
+				const remStr = rem === 0 ? `**0** *(depleted)*` : `${rem}`;
+				md += `| ${slot.level ?? "?"} | ${remStr} | ${max} |\n`;
 			}
 			md += "\n";
 		}
 	}
 
+	return md;
+}
+
+function buildResources(char: DdbCharacter, pb: number): string {
+	const actionsMap = char.actions;
+	if (!actionsMap) return "";
+
+	const resources: Array<{ name: string; used: number; max: number; reset: string }> = [];
+	const resetName = (t: number) => t === 1 ? "Short Rest" : t === 2 ? "Long Rest" : "Daily";
+
+	const sources: (keyof DdbActionsMap)[] = ["class", "race", "feat", "background", "item"];
+	for (const src of sources) {
+		for (const action of actionsMap[src] ?? []) {
+			const lu = action.limitedUse;
+			if (!lu) continue;
+			const max = lu.maxUses > 0 ? lu.maxUses : (lu.useProficiencyBonus ? pb : 0);
+			if (max === 0) continue;
+			resources.push({
+				name: action.name ?? "Unknown",
+				used: lu.numberUsed ?? 0,
+				max,
+				reset: resetName(lu.resetType),
+			});
+		}
+	}
+
+	if (!resources.length) return "";
+
+	let md = `## Resources\n\n`;
+	md += `| Resource | Remaining | Resets |\n`;
+	md += `|:---|:---:|:---:|\n`;
+	for (const r of resources) {
+		const rem = r.max - r.used;
+		const remStr = rem === 0 ? `**0 / ${r.max}** *(depleted)*` : `${rem} / ${r.max}`;
+		md += `| ${r.name} | ${remStr} | ${r.reset} |\n`;
+	}
+	md += "\n";
 	return md;
 }
 
@@ -900,6 +1106,32 @@ function extractActions(char: DdbCharacter, stats: Record<string, number>, pb: n
 		notes: "Bludgeoning",
 		isSpell: false,
 	});
+
+	// Feature Actions (Class, Race, Feat, Background, Item)
+	const actionSources: (keyof DdbActionsMap)[] = ["class", "race", "feat", "background", "item"];
+	for (const src of actionSources) {
+		for (const action of char.actions?.[src] ?? []) {
+			const actType = action.activation?.activationType;
+			// Activation Types: 1=Action, 3=Bonus Action, 4=Reaction. Skip if it doesn't have an activation time.
+			if (actType !== 1 && actType !== 3 && actType !== 4) continue;
+			
+			const notes = stripHtml(action.snippet ?? action.description ?? "");
+			const dmgDice = action.dice?.diceString ?? null;
+			let rangeStr = "—";
+			if (action.range?.range != null) {
+				rangeStr = `${action.range.range} ft`;
+			}
+			actions.push({
+				name: action.name ?? "Unknown Feature",
+				attackBonus: null, // Typically these don't use the standard attack bonus logic
+				damageDice: dmgDice,
+				damageBonus: 0,
+				range: rangeStr,
+				notes: notes,
+				isSpell: false,
+			});
+		}
+	}
 
 	// Cantrip attack spells
 	const allSpells: DdbSpell[] = [];
@@ -1954,7 +2186,11 @@ class FullCharacterSheetModal extends Modal {
 		const spellSlots = char.spellSlots;
 		if (spellSlots) {
 			const slots: DdbSpellSlot[] = Array.isArray(spellSlots) ? spellSlots : Object.values(spellSlots);
-			const usefulSlots = slots.filter((s) => s.max);
+			const sheetSlotMaxes = calcSpellSlotMaxes(char.classes ?? []);
+			const usefulSlots = slots.filter((s) => {
+				const idx = (s.level ?? 1) - 1;
+				return ((sheetSlotMaxes[idx] ?? 0) + (s.available ?? 0)) > 0;
+			});
 			if (usefulSlots.length) {
 				const slotSection = this.sectionEl(mainCol, "Spell Slots");
 				const slotKey = `dnd-slots-${char.id}`;
@@ -1973,7 +2209,8 @@ class FullCharacterSheetModal extends Modal {
 
 				for (const slot of usefulSlots) {
 					const lvl = slot.level ?? 0;
-					const maxPips = slot.max ?? 0;
+					const idx = lvl - 1;
+					const maxPips = (sheetSlotMaxes[idx] ?? 0) + (slot.available ?? 0);
 					const slotRow = slotSection.createEl("div");
 					slotRow.addClass("dndbi-cs-slot-row");
 					const lvlLbl = slotRow.createEl("span"); lvlLbl.setText(`Level ${lvl}`);
