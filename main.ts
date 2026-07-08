@@ -19,6 +19,8 @@ interface DnDBeyondImporterSettings {
 	// 5etools integration (disabled by default)
 	fiveEtoolsEnabled: boolean;
 	fiveEtoolsBaseUrl: string;
+
+	cobaltSession: string;
 }
 
 interface HPState {
@@ -198,6 +200,8 @@ const DEFAULT_SETTINGS: DnDBeyondImporterSettings = {
 	includeBackstory: true,
 	fiveEtoolsEnabled: false,
 	fiveEtoolsBaseUrl: "https://5e.tools",
+
+	cobaltSession: "",
 };
 
 // ─── Data helpers ─────────────────────────────────────────────────────────────
@@ -2312,8 +2316,11 @@ class DnDBeyondSettingTab extends PluginSettingTab {
 			includeBackstory: boolean;
 			fiveEtoolsEnabled: boolean;
 			fiveEtoolsBaseUrl: string;
+
+			cobaltSession: string;
 		};
 		saveSettings: () => Promise<void>;
+		openLoginWindow: () => void;
 	};
 
 	constructor(app: App, plugin: DnDBeyondSettingTab["plugin"]) {
@@ -2324,6 +2331,54 @@ class DnDBeyondSettingTab extends PluginSettingTab {
 	display(): void {
 		const { containerEl } = this;
 		containerEl.empty();
+
+		// ── D&D Beyond account ──────────────────────────────────────────────────
+		new Setting(containerEl)
+			.setName("D&D Beyond account")
+			.setDesc(
+				this.plugin.pluginSettings.cobaltSession
+					? "✅ Logged in — private characters can be imported."
+					: "Not logged in — only public characters can be imported. Use the button below for email/password login, or the manual import for Google/Twitch accounts."
+			)
+			.addButton((btn) => {
+				if (this.plugin.pluginSettings.cobaltSession) {
+					btn.setButtonText("Log out").onClick(async () => {
+						this.plugin.pluginSettings.cobaltSession = "";
+						await this.plugin.saveSettings();
+						this.display();
+					});
+				} else {
+					btn
+						.setButtonText("Log in (email/password)")
+						.setCta()
+						.onClick(() => {
+							this.plugin.openLoginWindow();
+						});
+				}
+			});
+
+		if (!this.plugin.pluginSettings.cobaltSession) {
+			new Setting(containerEl)
+				.setName("Using Google or Twitch login?")
+				.setDesc(
+					"Google and Twitch SSO don't work in Electron's popup model. " +
+					"Instead: log in to D&D Beyond in your regular browser, " +
+					"then open DevTools (F12) → Application → Cookies → www.dndbeyond.com, " +
+					"copy the value of the CobaltSession cookie (exact name, PascalCase), and paste it below."
+				)
+				.addText((text) => {
+					text.setPlaceholder("Paste CobaltSession value…").onChange(
+						async (value) => {
+							const v = value.trim();
+							if (v) {
+								this.plugin.pluginSettings.cobaltSession = v;
+								await this.plugin.saveSettings();
+								this.display();
+							}
+						}
+					);
+				});
+		}
 
 		new Setting(containerEl)
 			.setName("Output folder")
@@ -2427,6 +2482,7 @@ class DnDBeyondSettingTab extends PluginSettingTab {
 // was updated to `this.plugin.pluginSettings` to match.
 export default class DnDBeyondImporterPlugin extends Plugin {
 	pluginSettings!: DnDBeyondImporterSettings;
+	settingTab?: DnDBeyondSettingTab;
 	charCache: Map<string, { char: DdbCharacter; stats: Record<string, number>; pb: number }> = new Map();
 	hpTracking: Map<string, { maxHp: number; currentHp: number; tempHp: number }> = new Map();
 	// Backs the HP tracker widget, spell-slot pips, equipment toggles, and session
@@ -2509,7 +2565,8 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 			}
 		});
 
-		this.addSettingTab(new DnDBeyondSettingTab(this.app, this as unknown as DnDBeyondSettingTab["plugin"]));
+		this.settingTab = new DnDBeyondSettingTab(this.app, this as unknown as DnDBeyondSettingTab["plugin"]);
+		this.addSettingTab(this.settingTab);
 
 		this.addRibbonIcon("user-plus", "Import D&D Beyond character", () => {
 			new ImportModal(this.app, this as unknown as ImportModal["plugin"]).open();
@@ -2782,6 +2839,155 @@ export default class DnDBeyondImporterPlugin extends Plugin {
 	// Fetches a character from D&D Beyond, builds/updates its Markdown note, and
 	// refreshes charCache. Re-throws on failure (after showing a Notice) so callers
 	// — e.g. the refresh button on the sheet launcher — can detect and react to it.
+
+	// Exchange the cobalt-session cookie for a short-lived JWT token required by
+	// D&D Beyond's character service API. Returns null and clears the session on auth failure.
+	private async getCobaltToken(): Promise<string | null> {
+		const resp = await requestUrl({
+			url: "https://auth-service.dndbeyond.com/v1/cobalt-token",
+			method: "GET",
+			throw: false,
+			headers: {
+				Accept: "application/json",
+				Cookie: `cobalt-session=${this.pluginSettings.cobaltSession}`,
+				Origin: "https://www.dndbeyond.com",
+				Referer: "https://www.dndbeyond.com/",
+			},
+		});
+		if (resp.status === 200) {
+			return (resp.json as { token?: string })?.token ?? null;
+		}
+		if (resp.status === 401 || resp.status === 403) {
+			this.pluginSettings.cobaltSession = "";
+			await this.saveSettings();
+		}
+		return null;
+	}
+
+	async openLoginWindow(): Promise<void> {
+		type WinInstance = {
+			loadURL(url: string): void;
+			close(): void;
+			on(event: "closed", cb: () => void): void;
+			webContents: {
+				setWindowOpenHandler(handler: (details: { url: string }) => { action: "allow" } | { action: "deny" }): void;
+				on(event: string, cb: (...args: unknown[]) => void): void;
+				session: {
+					cookies: {
+						get(filter: { name?: string; domain?: string }): Promise<Array<{ name: string; value: string }>>;
+						on(
+							event: "changed",
+							cb: (e: unknown, cookie: { name: string; value: string }, cause: unknown, removed: boolean) => void
+						): void;
+						removeListener(
+							event: "changed",
+							cb: (e: unknown, cookie: { name: string; value: string }, cause: unknown, removed: boolean) => void
+						): void;
+					};
+				};
+			};
+		};
+
+		let BrowserWindow: { new (opts: Record<string, unknown>): WinInstance };
+
+		try {
+			// @ts-ignore — @electron/remote is initialized by Obsidian's main process
+			({ BrowserWindow } = require("@electron/remote"));
+		} catch {
+			new Notice("❌ D&D Beyond login requires Obsidian desktop.");
+			return;
+		}
+
+		const win = new BrowserWindow({
+			width: 900,
+			height: 700,
+			title: "Log in to D&D Beyond",
+			webPreferences: {
+				nodeIntegration: false,
+				contextIsolation: true,
+			},
+		});
+
+		// Keep all popups (Google/Twitch OAuth) inside Electron so they share
+		// the same session and window.opener relationship is maintained.
+		win.webContents.setWindowOpenHandler(() => ({ action: "allow" }));
+
+		win.loadURL("https://www.dndbeyond.com/login");
+
+		const cookies = win.webContents.session.cookies;
+		let captured = false;
+
+		const SESSION_COOKIE = "CobaltSession";
+
+		const captureSession = async () => {
+			if (captured) return;
+			const found = await cookies.get({ name: SESSION_COOKIE });
+			if (found.length > 0) {
+				captured = true;
+				cookies.removeListener("changed", onCookieChanged);
+				this.pluginSettings.cobaltSession = found[0].value;
+				await this.saveSettings();
+				new Notice("✅ Logged in to D&D Beyond");
+				this.settingTab?.display();
+				promptNotice.hide();
+				win.close();
+			} else {
+				new Notice("⚠️ No session found yet — finish logging in first.");
+			}
+		};
+
+		// Auto-capture: fires for any cookie change in this session, including
+		// cookies set by OAuth popup windows that share the same session.
+		const onCookieChanged = async (
+			_e: unknown,
+			cookie: { name: string; value: string },
+			_cause: unknown,
+			removed: boolean
+		) => {
+			if (cookie.name === SESSION_COOKIE && !removed) {
+				await captureSession();
+			}
+		};
+		cookies.on("changed", onCookieChanged);
+
+		// Auto-capture: when the main window navigates back to D&D Beyond after
+		// OAuth (redirect-based flows), check for the session cookie.
+		win.webContents.on("did-navigate", async (_e: unknown, url: unknown) => {
+			if (typeof url === "string" && url.includes("dndbeyond.com") && !url.includes("/login")) {
+				await captureSession();
+			}
+		});
+
+		// Auto-capture: Google/Twitch open an OAuth popup. We get a reference to it
+		// via did-create-window, then check cookies when it closes or navigates back
+		// to D&D Beyond — by which point CobaltSession should be set in the shared session.
+		win.webContents.on("did-create-window", (...args: unknown[]) => {
+			const popupWin = args[0] as WinInstance;
+			popupWin.webContents.on("did-navigate", async (_e: unknown, url: unknown) => {
+				if (typeof url === "string" && (url.includes("dndbeyond.com") || url.includes("gis_transform"))) {
+					await captureSession();
+				}
+			});
+			popupWin.on("closed", () => {
+				// Small delay to let D&D Beyond process the credential before we check
+				setTimeout(() => captureSession(), 500);
+			});
+		});
+
+		win.on("closed", () => {
+			cookies.removeListener("changed", onCookieChanged);
+			promptNotice.hide();
+		});
+
+		// Manual fallback in case auto-capture misses (e.g. unusual SSO flows)
+		const fragment = document.createDocumentFragment();
+		fragment.createEl("span", { text: "Log in to D&D Beyond, then click → " });
+		const doneBtn = fragment.createEl("button", { text: "Done" });
+		doneBtn.style.cssText = "margin-left:6px;cursor:pointer;";
+		doneBtn.onclick = () => captureSession();
+		const promptNotice = new Notice(fragment, 0);
+	}
+
 	async importCharacter(idOrUrl: string): Promise<void> {
 		const id = extractCharacterId(idOrUrl);
 		if (!id) {
